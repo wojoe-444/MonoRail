@@ -124,14 +124,24 @@ function summarize(report, now = new Date()) {
     byModel.set(k, m)
   }
   const haveCcusage = !report.ccusageError && Object.keys(report.daily?.projects ?? {}).length > 0
+  const ccusageCost = new Map()
   if (haveCcusage) {
     for (const rows of Object.values(report.daily.projects)) {
-      for (const r of rows) for (const b of r.modelBreakdowns ?? []) add(r.date, 'claude-code', b.modelName, b.cost)
+      for (const r of rows) {
+        for (const b of r.modelBreakdowns ?? []) {
+          add(r.date, 'claude-code', b.modelName, b.cost)
+          if (b.cost > 0) {
+            const k = `${r.date}|${normalizeModelId(b.modelName)}`
+            ccusageCost.set(k, (ccusageCost.get(k) ?? 0) + b.cost)
+          }
+        }
+      }
     }
   }
   for (const r of report.scan?.requests ?? []) {
     if (r.date < first) continue
-    if (r.source === 'claude-code' && haveCcusage) continue
+    // Match facts.ts: only skip Claude Code rows when ccusage actually priced that day x model.
+    if (r.source === 'claude-code' && ccusageCost.has(`${r.date}|${normalizeModelId(r.model)}`)) continue
     let cost
     if (r.logged && r.logged.n === r.n) cost = r.logged.input + r.logged.output + r.logged.cacheWrite + r.logged.cacheRead
     else {

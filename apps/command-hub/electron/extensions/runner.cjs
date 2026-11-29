@@ -183,6 +183,16 @@ function installProcessGuard(policy) {
       throw err
     }
   }
+  const defaultShell =
+    process.platform === 'win32'
+      ? process.env.comspec || 'cmd.exe'
+      : process.platform === 'android'
+        ? '/system/bin/sh'
+        : '/bin/sh'
+  const shellFor = (options, alwaysShell = false) => {
+    if (!alwaysShell && !options?.shell) return undefined
+    return typeof options?.shell === 'string' && options.shell ? options.shell : defaultShell
+  }
   const origSpawn = cp.ChildProcess.prototype.spawn
   Object.defineProperty(cp.ChildProcess.prototype, 'spawn', {
     value: function guardedSpawn(options) {
@@ -196,7 +206,8 @@ function installProcessGuard(policy) {
     const fn = cp[name]
     Object.defineProperty(cp, name, {
       value: function guarded(file, ...rest) {
-        check(file)
+        const options = Array.isArray(rest[0]) || rest[0] == null ? rest[1] : rest[0]
+        check(shellFor(options) ?? file)
         return fn.call(this, file, ...rest)
       },
       writable: false,
@@ -206,7 +217,8 @@ function installProcessGuard(policy) {
   const origExecSync = cp.execSync
   Object.defineProperty(cp, 'execSync', {
     value: function guardedExecSync(command, ...rest) {
-      check(String(command).trim().split(/\s+/)[0])
+      const options = rest[0]
+      check(shellFor(options, true))
       return origExecSync.call(this, command, ...rest)
     },
     writable: false,

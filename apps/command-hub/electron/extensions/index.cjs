@@ -93,7 +93,8 @@ function notFound(status = 404) {
   return new Response(status === 404 ? 'Not found' : 'Forbidden', { status, headers: { 'content-type': 'text/plain' } })
 }
 
-async function serve(request) {
+async function serve(request, mgr = manager) {
+  if (!mgr) return notFound()
   let url
   try {
     url = new URL(request.url)
@@ -102,14 +103,16 @@ async function serve(request) {
   }
   const id = url.hostname
   let file
+  let root
   const headers = { 'x-content-type-options': 'nosniff', 'cache-control': 'no-cache' }
   try {
     if (url.pathname === '/__monorail/icon') {
       // Read by the hub's nav as a CSS mask, so it needs CORS.
-      file = manager.iconFile(id, url.searchParams.get('c') ?? undefined)
+      file = mgr.iconFile(id, url.searchParams.get('c') ?? undefined)
+      if (file) root = mgr.record(id).extensionDir
       headers['access-control-allow-origin'] = '*'
     } else {
-      const root = manager.uiRoot(id)
+      root = mgr.uiRoot(id)
       if (!root) return notFound()
       let rel = decodeURIComponent(url.pathname)
       if (rel.endsWith('/')) rel += 'index.html'
@@ -120,8 +123,18 @@ async function serve(request) {
     return notFound(403)
   }
   if (!file) return notFound()
+  const realpath = fs.realpathSync.native ?? fs.realpathSync
+  let realRoot
+  let realFile
   try {
-    const data = await fs.promises.readFile(file)
+    realRoot = realpath(root)
+    realFile = realpath(file)
+  } catch {
+    return notFound()
+  }
+  if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) return notFound(403)
+  try {
+    const data = await fs.promises.readFile(realFile)
     headers['content-type'] = MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream'
     return new Response(data, { status: 200, headers })
   } catch {
@@ -288,4 +301,4 @@ function invokeExtension(id, method, args) {
   return manager.invoke(id, method, args)
 }
 
-module.exports = { registerExtensionScheme, setupExtensions, invokeExtension, onBroadcast, extensionsBackend, SCHEME }
+module.exports = { registerExtensionScheme, setupExtensions, invokeExtension, onBroadcast, extensionsBackend, SCHEME, serve }

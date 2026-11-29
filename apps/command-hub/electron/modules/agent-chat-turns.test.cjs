@@ -496,3 +496,84 @@ test('without a coordinator.md the built-in coordinator runs, and the user\'s ow
   // A normal chat never gets it.
   assert.equal(opts.buildClaudeOptions({ job: opts.validateJob({ ...job }), cwd: '/c', executable: '/c', builtinCoordinator: true }).agents, undefined)
 })
+
+test('turn finalizes on close, not exit, so trailing stdout chunks are drained', async () => {
+  const { EventEmitter } = require('node:events')
+  const { PassThrough } = require('node:stream')
+  const child = new EventEmitter()
+  child.stdin = new PassThrough()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.kill = () => {}
+
+  const { turnId } = turns.startTurn({
+    chatKey: 'new:close-race',
+    worker: { job },
+    meta: { sdk: 'claude', model: 'default', mode: 'ask' },
+    spawnWorker: () => child,
+  })
+
+  // Simulate process exit firing before the final stdout chunk drains and closes.
+  child.stdout.write(JSON.stringify({ t: 'init', sessionId: 's-race' }) + '\n')
+  child.emit('exit', 0)
+  assert.equal(turns.pollTurn(turnId).status, 'running')
+
+  await new Promise((r) => setImmediate(r))
+  child.stdout.end(JSON.stringify({ t: 'result', isError: false, costUsd: 0.02 }) + '\n')
+  child.stdout.once('end', () => child.emit('close', 0))
+
+  const r = await waitFor(() => {
+    const p = turns.pollTurn(turnId)
+    return p.status !== 'running' && p
+  })
+  assert.equal(r.status, 'done')
+  assert.equal(r.events.find((e) => e.t === 'result').costUsd, 0.02)
+})
+
+test('runPi does not emit a success result when session.prompt throws', async () => {
+  const { pathToFileURL } = require('node:url')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-pi-err-'))
+  try {
+    const sdkPath = path.join(dir, 'fake-pi.mjs')
+    fs.writeFileSync(
+      sdkPath,
+      `
+export const disposed = []
+export function getAgentDir() { return ${JSON.stringify(dir)} }
+export class DefaultResourceLoader { async reload() {} }
+export const AuthStorage = { create() { return {} } }
+export const ModelRegistry = { create() { return { find() { return undefined } } } }
+export const SessionManager = { create() { return {} } }
+export async function createAgentSession() {
+  return {
+    session: {
+      sessionId: 'pi-s1',
+      model: { id: 'm', contextWindow: 1000 },
+      subscribe() {},
+      async prompt() { throw new Error('network down') },
+      dispose() { disposed.push(true) },
+    },
+  }
+}
+`,
+    )
+    const { runPi } = await import(pathToFileURL(path.join(__dirname, 'agent-chat-worker-pi.mjs')).href)
+    const events = []
+    await assert.rejects(
+      runPi(
+        { job: { prompt: 'hi', mode: 'ask', model: 'default', effort: 'default', reasoning: false }, cwd: dir, root: dir, sdkEntry: sdkPath },
+        (e) => events.push(e),
+      ),
+      /network down/,
+    )
+    const results = events.filter((e) => e.t === 'result')
+    assert.equal(results.length, 1)
+    assert.equal(results[0].isError, true)
+    assert.equal(results[0].subtype, 'error')
+    assert.match(results[0].errors[0], /network down/)
+    const fakeSdk = await import(pathToFileURL(sdkPath).href)
+    assert.equal(fakeSdk.disposed.length, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
