@@ -160,18 +160,23 @@ export async function runPi({ job, cwd, root, sessionFile, sdkEntry }, emit) {
   })
 
   const started = Date.now()
+  let promptErr
   try {
     await session.prompt(job.prompt, { expandPromptTemplates: false })
+  } catch (err) {
+    promptErr = (err instanceof Error ? err.message : String(err)) || 'pi prompt failed.'
+    throw err
   } finally {
+    const errText = lastError || promptErr
     emit({
       t: 'result',
-      subtype: lastError ? 'error' : 'success',
-      isError: !!lastError,
+      subtype: errText ? 'error' : 'success',
+      isError: !!errText,
       costUsd,
       durationMs: Date.now() - started,
       numTurns: calls,
       contextWindow: session.model?.contextWindow,
-      errors: lastError ? [fmt.oneLine(lastError, 300)] : undefined,
+      errors: errText ? [fmt.oneLine(errText, 300)] : undefined,
     })
     session.dispose()
   }

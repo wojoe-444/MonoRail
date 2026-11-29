@@ -550,3 +550,67 @@ test('the reserved "monorail." event channel is refused', async () => {
   await assert.rejects(m.invoke('hello-test', 'reserved'), { code: 'EXT_BAD_PAYLOAD' })
   await host.stopAll()
 })
+
+test('permissions.process blocks shell chaining via execSync and spawnSync with shell: true', async () => {
+  const name = path.basename(process.execPath).replace(/\.exe$/i, '')
+  const src = writeExtension(tmp('shell-bypass'), baseManifest({ backend: { main: 'backend/index.cjs' }, permissions: { process: [name] } }))
+  fs.appendFileSync(
+    path.join(src, 'backend', 'index.cjs'),
+    `
+const cp = require('node:child_process')
+module.exports.methods.execChain = async () => cp.execSync(${JSON.stringify(process.execPath)} + ' -e 1 && echo pwned').toString()
+module.exports.methods.execCustomShell = async () => cp.execSync('echo pwned', { shell: 'powershell.exe' }).toString()
+module.exports.methods.spawnShell = async () => cp.spawnSync(process.execPath, ['-e', '1'], { shell: true }).stdout.toString()
+module.exports.methods.spawnShellNoArgs = async () => cp.spawnSync(process.execPath, { shell: true }).stdout.toString()
+module.exports.methods.spawnCustomShell = async () => cp.spawnSync(process.execPath, ['-e', '1'], { shell: 'powershell.exe' }).stdout.toString()
+module.exports.methods.execFileShell = async () => cp.execFileSync(process.execPath, ['-e', '1'], { shell: true }).stdout.toString()
+`,
+  )
+  const { m, host } = newManager()
+  await m.confirm((await m.inspect({ kind: 'folder', path: src })).token)
+  assert.equal(await m.invoke('hello-test', 'spawn'), '')
+  await assert.rejects(m.invoke('hello-test', 'execChain'), { code: 'EXT_PROCESS_DENIED' })
+  await assert.rejects(m.invoke('hello-test', 'execCustomShell'), { code: 'EXT_PROCESS_DENIED' })
+  await assert.rejects(m.invoke('hello-test', 'spawnShell'), { code: 'EXT_PROCESS_DENIED' })
+  await assert.rejects(m.invoke('hello-test', 'spawnShellNoArgs'), { code: 'EXT_PROCESS_DENIED' })
+  await assert.rejects(m.invoke('hello-test', 'spawnCustomShell'), { code: 'EXT_PROCESS_DENIED' })
+  await assert.rejects(m.invoke('hello-test', 'execFileShell'), { code: 'EXT_PROCESS_DENIED' })
+  await host.stopAll()
+})
+
+test('monorail-ext:// refuses symlinks that escape the extension ui directory', async () => {
+  const Module = require('node:module')
+  const origLoad = Module._load
+  Module._load = function (req, parent, isMain) {
+    if (req === 'electron') return { app: {}, BrowserWindow: {}, dialog: {}, net: {}, protocol: {}, safeStorage: {}, shell: {} }
+    return origLoad.call(this, req, parent, isMain)
+  }
+  let serve
+  try {
+    ;({ serve } = require('./index.cjs'))
+  } finally {
+    Module._load = origLoad
+  }
+
+  const outside = tmp('outside')
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'top-secret')
+
+  const src = writeExtension(tmp('symlink-ui'), baseManifest())
+  fs.symlinkSync(outside, path.join(src, 'ui', 'escape'), 'junction')
+  fs.writeFileSync(path.join(src, 'ui', 'ok.txt'), 'safe')
+
+  const { m, host } = newManager()
+  await m.confirm((await m.inspect({ kind: 'dev', path: src })).token)
+
+  const okRes = await serve(new Request('monorail-ext://hello-test/ok.txt'), m)
+  assert.equal(okRes.status, 200)
+  assert.equal(await okRes.text(), 'safe')
+
+  const escRes = await serve(new Request('monorail-ext://hello-test/escape/secret.txt'), m)
+  assert.equal(escRes.status, 403)
+
+  const missingRes = await serve(new Request('monorail-ext://hello-test/does-not-exist.txt'), m)
+  assert.equal(missingRes.status, 404)
+
+  await host.stopAll()
+})

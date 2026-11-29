@@ -301,6 +301,32 @@ describe('making a plain folder a repo', () => {
   it('escapes paths written to .gitignore', () => {
     assert.equal(init.ignoreLine('a/#b [1]*.txt'), '/a/\\#b \\[1\\]\\*.txt')
   })
+
+  it('excludes all 60 sensitive files from .gitignore and initial commit beyond preview cap', async () => {
+    const plain = mkdtempSync(join(tmpdir(), 'ghp-many-'))
+    writeFileSync(join(plain, 'readme.txt'), 'ok\n')
+    const secrets = []
+    for (let i = 0; i < 60; i++) {
+      const name = `secret_${String(i).padStart(2, '0')}.txt`
+      secrets.push(name)
+      writeFileSync(join(plain, name), `token-${i}\n`)
+    }
+
+    const preview = await init.previewFolder(plain)
+    assert.equal(preview.sensitive.length, 50)
+    assert.equal(preview.sensitiveTruncated, true)
+
+    const r = await init.initRepo(plain)
+    assert.deepEqual(r.excluded.sort(), secrets)
+    const gitignore = readFileSync(join(plain, '.gitignore'), 'utf8')
+    for (const name of secrets) assert.ok(gitignore.includes(`/${name}`), `${name} in .gitignore`)
+
+    const tracked = execFileSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: plain, encoding: 'utf8' })
+      .trim()
+      .split(/\r?\n/)
+      .sort()
+    assert.deepEqual(tracked, ['.gitignore', 'readme.txt'])
+  })
 })
 
 describe('dashboard activity', () => {

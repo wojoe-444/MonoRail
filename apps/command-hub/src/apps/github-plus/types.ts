@@ -167,6 +167,8 @@ export interface FolderPreview {
   totalBytes: number
   /** True when the scan stopped early (very large folder). */
   truncated: boolean
+  largeTruncated?: boolean
+  sensitiveTruncated?: boolean
   large: { path: string; size: number }[]
   sensitive: string[]
   /** Folders such as node_modules that are skipped and ignored by default. */

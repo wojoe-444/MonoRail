@@ -202,6 +202,45 @@ test('summary: last 30 days of cost, ccusage for Claude Code, logged pi cost, to
   assert.equal(s.topModels.find((m) => m.source === 'claude-code').cost, 4)
 })
 
+test('summary falls back to list prices when ccusage reports $0 or misses a Claude Code model', () => {
+  const { summarize } = require('./claude-stats.cjs')
+  const { rowCost } = require('./claude-stats-prices.cjs')
+  const now = new Date(2026, 10, 11, 12)
+  const sonnetReq = { date: '2026-11-10', source: 'claude-code', model: 'claude-sonnet-4-6', step: 0, n: 1, input: 1e6, output: 0, cw5m: 0, cw1h: 0, cacheRead: 0, logged: null }
+  const haikuReq = { date: '2026-11-11', source: 'claude-code', model: 'claude-haiku-4-5', step: 0, n: 1, input: 0, output: 1e6, cw5m: 0, cw1h: 0, cacheRead: 0, logged: null }
+  const report = {
+    generatedAt: now.toISOString(),
+    daily: {
+      projects: {
+        demo: [
+          {
+            date: '2026-11-10',
+            modelBreakdowns: [
+              { modelName: 'claude-opus-4-6', cost: 4 },
+              { modelName: 'claude-sonnet-4-6', cost: 0 },
+            ],
+          },
+        ],
+      },
+    },
+    scan: {
+      requests: [
+        { date: '2026-11-10', source: 'claude-code', model: 'claude-opus-4-6', step: 0, n: 1, input: 1e6, output: 0, cw5m: 0, cw1h: 0, cacheRead: 0, logged: null },
+        sonnetReq,
+        haikuReq,
+      ],
+    },
+  }
+  const s = summarize(report, now)
+  const expectedSonnet = rowCost(findPrice('claude-sonnet-4-6'), sonnetReq)
+  const expectedHaiku = rowCost(findPrice('claude-haiku-4-5'), haikuReq)
+  assert.ok(Math.abs(s.days.find((d) => d.date === '2026-11-10').cost - (4 + expectedSonnet)) < 1e-9)
+  assert.ok(Math.abs(s.days.find((d) => d.date === '2026-11-11').cost - expectedHaiku) < 1e-9)
+  assert.ok(Math.abs(s.total - (4 + expectedSonnet + expectedHaiku)) < 1e-9)
+  assert.ok(Math.abs(s.topModels.find((m) => m.model === 'claude-sonnet-4-6').cost - expectedSonnet) < 1e-9)
+  assert.ok(Math.abs(s.topModels.find((m) => m.model === 'claude-haiku-4-5').cost - expectedHaiku) < 1e-9)
+})
+
 
 test('effort and thinking tokens: Claude Code effort field, pi thinking level per branch', async () => {
   const home = tmpHome()

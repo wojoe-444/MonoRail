@@ -79,12 +79,13 @@ async function checkFolder(dir) {
   return full
 }
 
-/** What a first commit would contain, with large and sensitive-looking files called out. */
-async function previewFolder(dir) {
-  const root = await checkFolder(dir)
+/** Walk `root` for files, large files, and sensitive-looking files up to the given limits. */
+async function scanFolder(root, { maxFiles = MAX_SCAN, maxListed = MAX_LISTED } = {}) {
   let fileCount = 0
   let totalBytes = 0
   let truncated = false
+  let largeTruncated = false
+  let sensitiveTruncated = false
   const large = []
   const sensitive = []
   const skippedDirs = new Set()
@@ -107,7 +108,7 @@ async function previewFolder(dir) {
         continue
       }
       if (!e.isFile()) continue
-      if (++fileCount > MAX_SCAN) {
+      if (++fileCount > maxFiles) {
         truncated = true
         stack.length = 0
         break
@@ -119,22 +120,36 @@ async function previewFolder(dir) {
         /* unreadable */
       }
       totalBytes += size
-      if (size >= LARGE_BYTES && large.length < MAX_LISTED) large.push({ path: relPath, size })
-      if (SENSITIVE.some((re) => re.test(e.name)) && sensitive.length < MAX_LISTED) sensitive.push(relPath)
+      if (size >= LARGE_BYTES) {
+        if (large.length < maxListed) large.push({ path: relPath, size })
+        else largeTruncated = true
+      }
+      if (SENSITIVE.some((re) => re.test(e.name))) {
+        if (sensitive.length < maxListed) sensitive.push(relPath)
+        else sensitiveTruncated = true
+      }
     }
   }
   return {
     path: root.replace(/\\/g, '/'),
     name: path.basename(root),
-    fileCount: Math.min(fileCount, MAX_SCAN),
+    fileCount: Math.min(fileCount, maxFiles),
     totalBytes,
     truncated,
+    largeTruncated,
+    sensitiveTruncated,
     large,
     sensitive,
     skippedDirs: [...skippedDirs],
     hasGitignore,
     largeThresholdBytes: LARGE_BYTES,
   }
+}
+
+/** What a first commit would contain, with large and sensitive-looking files called out. */
+async function previewFolder(dir) {
+  const root = await checkFolder(dir)
+  return scanFolder(root, { maxFiles: MAX_SCAN, maxListed: MAX_LISTED })
 }
 
 /**
@@ -147,16 +162,17 @@ async function initRepo(dir, { excludeLarge = true, excludeSensitive = true } = 
   const inside = await git(root, ['rev-parse', '--is-inside-work-tree']).then(() => true, () => false)
   if (inside) throw new Error('This folder is already inside a git repository')
 
-  const preview = await previewFolder(root)
+  // Never cap exclusions during init: every matching sensitive or large file must be ignored.
+  const scan = await scanFolder(root, { maxFiles: Infinity, maxListed: Infinity })
   await git(root, ['init', '-q'])
   await git(root, ['symbolic-ref', 'HEAD', 'refs/heads/main'])
 
   const gitignorePath = path.join(root, '.gitignore')
   const extra = [
-    ...(excludeLarge ? preview.large.map((f) => f.path) : []),
-    ...(excludeSensitive ? preview.sensitive : []),
+    ...(excludeLarge ? scan.large.map((f) => f.path) : []),
+    ...(excludeSensitive ? scan.sensitive : []),
   ]
-  if (!preview.hasGitignore) {
+  if (!scan.hasGitignore) {
     let body = DEFAULT_GITIGNORE
     if (extra.length) body += `\n# Left out when this repository was created\n${extra.map(ignoreLine).join('\n')}\n`
     await fs.writeFile(gitignorePath, body)
